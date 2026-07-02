@@ -13,3 +13,19 @@ output "artifact_registry_repo" {
 output "service_account_email" {
   value = google_service_account.rag_api.email
 }
+
+output "ci_pr_trigger" {
+  value = google_cloudbuild_trigger.ci_pr.name
+}
+
+output "cd_dev_trigger" {
+  value = google_cloudbuild_trigger.cd_dev.name
+}
+
+output "cd_prod_trigger" {
+  value = google_cloudbuild_trigger.cd_prod.name
+}
+
+output "cloud_run_dev_url" {
+  value = "https://${var.service_name}-dev-*.run.app (set after first deploy)"
+}

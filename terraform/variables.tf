@@ -32,3 +32,25 @@ variable "container_image" {
   type        = string
   default     = "" # e.g. us-central1-docker.pkg.dev/PROJECT/rag-images/langchain-rag-api:latest
 }
+
+# ── CI/CD ──────────────────────────────────────────────────────────────────
+variable "github_owner" {
+  description = "GitHub username or org owning the repo (e.g. 8-chems)"
+  type        = string
+}
+
+variable "github_repo_name" {
+  description = "GitHub repository name (without the owner prefix)"
+  type        = string
+}
+
+variable "github_token" {
+  description = "GitHub personal access token with repo + webhook scopes. Stored in Secret Manager."
+  type        = string
+  sensitive   = true
+}
+
+variable "github_app_installation_id" {
+  description = "Cloud Build GitHub App installation ID (found in GCP Console after OAuth handshake)"
+  type        = number
+}

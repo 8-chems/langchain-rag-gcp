@@ -1,35 +1,94 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CD PIPELINE — triggered automatically by Cloud Build on push to main or dev
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# How it works:
+#
+#   push to dev  ──▶ Trigger (dev)  ──▶ this file ──▶ deploy to Cloud Run DEV
+#   push to main ──▶ Trigger (prod) ──▶ this file ──▶ deploy to Cloud Run PROD
+#
+# The _ENV substitution is set on the trigger (not here), so the same file
+# drives both environments. Cloud Build Triggers are created in terraform/ci.tf.
+#
+# Substitutions (set on the Cloud Build Trigger in Terraform):
+#   _ENV                 dev | prod
+#   _REGION              us-central1
+#   _REPO                rag-images
+#   _SERVICE             langchain-rag-api
+#   _CLOUDSQL_CONNECTION PROJECT:REGION:INSTANCE   (the Cloud SQL name)
+# ─────────────────────────────────────────────────────────────────────────────
+
 substitutions:
+  _ENV: dev
   _REGION: us-central1
   _REPO: rag-images
   _SERVICE: langchain-rag-api
-  _CLOUDSQL_CONNECTION: "" # PROJECT:REGION:INSTANCE, set via --substitutions or trigger config
+  _CLOUDSQL_CONNECTION: ""   # overridden on the Terraform-created trigger
 
 steps:
-  - name: "gcr.io/cloud-builders/docker"
+  # ── 1. Build ───────────────────────────────────────────────────────────────
+  - id: build
+    name: "gcr.io/cloud-builders/docker"
     args:
       - build
-      - "-t"
-      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:$SHORT_SHA"
+      - "--tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}-${_ENV}:$SHORT_SHA"
+      - "--tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}-${_ENV}:latest"
       - "."
 
-  - name: "gcr.io/cloud-builders/docker"
+  # ── 2. Push both tags ──────────────────────────────────────────────────────
+  - id: push-sha
+    name: "gcr.io/cloud-builders/docker"
     args:
       - push
-      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:$SHORT_SHA"
+      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}-${_ENV}:$SHORT_SHA"
 
-  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+  - id: push-latest
+    name: "gcr.io/cloud-builders/docker"
+    args:
+      - push
+      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}-${_ENV}:latest"
+
+  # ── 3. Deploy to Cloud Run ─────────────────────────────────────────────────
+  - id: deploy
+    name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
     entrypoint: gcloud
     args:
       - run
       - deploy
-      - "${_SERVICE}"
-      - "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:$SHORT_SHA"
+      - "${_SERVICE}-${_ENV}"
+      - "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}-${_ENV}:$SHORT_SHA"
       - "--region=${_REGION}"
       - "--platform=managed"
       - "--add-cloudsql-instances=${_CLOUDSQL_CONNECTION}"
-      - "--set-env-vars=ENVIRONMENT=prod,GCP_PROJECT_ID=$PROJECT_ID,GCP_REGION=${_REGION},VECTOR_BACKEND=pgvector,PG_UNIX_SOCKET_PATH=/cloudsql/${_CLOUDSQL_CONNECTION}"
+      - >-
+        --set-env-vars=ENVIRONMENT=${_ENV},GCP_PROJECT_ID=$PROJECT_ID,GCP_REGION=${_REGION},VECTOR_BACKEND=pgvector,PG_UNIX_SOCKET_PATH=/cloudsql/${_CLOUDSQL_CONNECTION}
       - "--set-secrets=PG_PASSWORD=rag-pg-password:latest"
       - "--allow-unauthenticated"
 
+  # ── 4. Smoke test — fail the pipeline if /health returns non-200 ───────────
+  - id: smoke-test
+    name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    entrypoint: bash
+    args:
+      - "-c"
+      - |
+        URL=$(gcloud run services describe ${_SERVICE}-${_ENV} \
+          --region=${_REGION} --format="value(status.url)")
+        echo "Service URL: $URL"
+        STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$URL/health")
+        echo "Health status: $STATUS"
+        if [ "$STATUS" != "200" ]; then
+          echo "SMOKE TEST FAILED — rolling back"
+          gcloud run services update-traffic ${_SERVICE}-${_ENV} \
+            --region=${_REGION} --to-revisions=CURRENT=100
+          exit 1
+        fi
+        echo "Smoke test passed"
+
 images:
-  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:$SHORT_SHA"
+  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}-${_ENV}:$SHORT_SHA"
+  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}-${_ENV}:latest"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8

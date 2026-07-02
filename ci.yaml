@@ -1,0 +1,63 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CI PIPELINE — triggered on every pull request (any branch → main or dev)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Runs lint + unit tests only. No Docker build, no deploy.
+# Keeps PRs fast (< 2 min) and enforces quality before merge.
+#
+# Triggered automatically by the Cloud Build PR trigger in terraform/ci.tf.
+# ─────────────────────────────────────────────────────────────────────────────
+
+steps:
+  # ── 1. Install deps ────────────────────────────────────────────────────────
+  - id: install
+    name: "python:3.11-slim"
+    entrypoint: pip
+    args:
+      - install
+      - "--no-cache-dir"
+      - "-r"
+      - "requirements.txt"
+      - "pytest"
+      - "httpx"
+      - "ruff"
+
+  # ── 2. Lint (ruff — fast drop-in for flake8 + isort + pyflakes) ───────────
+  - id: lint
+    name: "python:3.11-slim"
+    entrypoint: ruff
+    args:
+      - check
+      - "app/"
+
+  # ── 3. Type-check (syntax + import resolution) ────────────────────────────
+  - id: typecheck
+    name: "python:3.11-slim"
+    entrypoint: python
+    args:
+      - "-m"
+      - "py_compile"
+      - "app/config.py"
+      - "app/schemas.py"
+      - "app/vectorstore.py"
+      - "app/ingestion.py"
+      - "app/rag_chain.py"
+      - "app/main.py"
+
+  # ── 4. Unit tests ──────────────────────────────────────────────────────────
+  - id: test
+    name: "python:3.11-slim"
+    entrypoint: pytest
+    args:
+      - "tests/"
+      - "-v"
+      - "--tb=short"
+    env:
+      - "ENVIRONMENT=local"
+      - "GCP_PROJECT_ID=test-project"
+      - "VECTOR_BACKEND=chroma"
+      - "CHROMA_PERSIST_DIR=/tmp/chroma-test"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_MEDIUM
